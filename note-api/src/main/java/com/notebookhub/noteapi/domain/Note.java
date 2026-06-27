@@ -83,6 +83,21 @@ public class Note {
         return note;
     }
 
+    public void update(String title, String content, NoteType type, String sourceUrl) {
+        this.title = title;
+        this.content = content;
+        this.type = type;
+        this.sourceUrl = sourceUrl;
+        this.enrichmentStatus = EnrichmentStatus.PENDING;
+    }
+
+    public void replaceTags(Set<String> newTags) {
+        this.tags.clear();
+        if (newTags != null) {
+            this.tags.addAll(newTags);
+        }
+    }
+
     public UUID getId() { return id; }
     public UUID getOwnerId() { return ownerId; }
     public String getTitle() { return title; }
