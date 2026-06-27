@@ -3,13 +3,13 @@ package com.notebookhub.noteapi.service;
 import com.notebookhub.noteapi.domain.Note;
 import com.notebookhub.noteapi.dto.CreateNoteRequest;
 import com.notebookhub.noteapi.dto.UpdateNoteRequest;
+import com.notebookhub.noteapi.exception.NoteNotFoundException;
 import com.notebookhub.noteapi.repository.NoteRepository;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import java.util.NoSuchElementException;
 import java.util.Set;
 import java.util.UUID;
 
@@ -34,9 +34,9 @@ public class NoteService {
 
     public Note get(UUID ownerId, UUID id) {
         Note note = noteRepository.findById(id)
-                .orElseThrow(() -> new NoSuchElementException("Note not found: " + id));
+                .orElseThrow(() -> new NoteNotFoundException(id));
         if (!note.getOwnerId().equals(ownerId)) {
-            throw new NoSuchElementException("Note not found: " + id);
+            throw new NoteNotFoundException(id);
         }
         return note;
     }
