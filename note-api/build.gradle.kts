@@ -17,6 +17,8 @@ repositories {
     mavenCentral()
 }
 
+extra["testcontainers.version"] = "1.20.4"
+
 dependencies {
     implementation("org.springframework.boot:spring-boot-starter-web")
     implementation("org.springframework.boot:spring-boot-starter-data-jpa")
@@ -40,4 +42,10 @@ dependencies {
 
 tasks.withType<Test> {
     useJUnitPlatform()
+    val rawSock = file("${System.getProperty("user.home")}/Library/Containers/com.docker.docker/Data/docker.raw.sock")
+    if (rawSock.exists()) {
+        environment("DOCKER_HOST", "unix://${rawSock.absolutePath}")
+        environment("DOCKER_API_VERSION", "1.43")
+        environment("TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE", "/var/run/docker.sock")
+    }
 }
