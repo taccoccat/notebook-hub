@@ -1,6 +1,25 @@
 spring:
   application:
     name: enrich-worker
+  datasource:
+    url: jdbc:postgresql://localhost:5432/notebook?currentSchema=enrich_worker
+    username: notebook
+    password: notebook
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    open-in-view: false
+    properties:
+      hibernate:
+        default_schema: enrich_worker
+        jdbc:
+          time_zone: UTC
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+    schemas: enrich_worker
+    default-schema: enrich_worker
+    create-schemas: true
   kafka:
     bootstrap-servers: localhost:9092
     consumer:
