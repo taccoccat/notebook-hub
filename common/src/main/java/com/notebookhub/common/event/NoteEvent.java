@@ -1,4 +1,4 @@
-package com.notebookhub.noteapi.event;
+package com.notebookhub.common.event;
 
 import com.fasterxml.jackson.annotation.JsonSubTypes;
 import com.fasterxml.jackson.annotation.JsonTypeInfo;

@@ -1,25 +1,12 @@
 plugins {
-    java
-    id("org.springframework.boot") version "3.3.5"
-    id("io.spring.dependency-management") version "1.1.6"
-}
-
-group = "com.notebookhub"
-version = "0.0.1-SNAPSHOT"
-
-java {
-    toolchain {
-        languageVersion = JavaLanguageVersion.of(21)
-    }
-}
-
-repositories {
-    mavenCentral()
+    id("org.springframework.boot")
 }
 
 extra["testcontainers.version"] = "1.21.4"
 
 dependencies {
+    implementation(project(":common"))
+
     implementation("org.springframework.boot:spring-boot-starter-web")
     implementation("org.springframework.boot:spring-boot-starter-data-jpa")
     implementation("org.springframework.boot:spring-boot-starter-validation")
@@ -45,7 +32,6 @@ dependencies {
 }
 
 tasks.withType<Test> {
-    useJUnitPlatform()
     val home = System.getProperty("user.home")
     val colimaSock = file("$home/.colima/default/docker.sock")
     val dockerDesktopRawSock = file("$home/Library/Containers/com.docker.docker/Data/docker.raw.sock")

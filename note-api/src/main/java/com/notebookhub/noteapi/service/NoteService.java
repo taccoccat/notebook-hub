@@ -3,9 +3,7 @@ package com.notebookhub.noteapi.service;
 import com.notebookhub.noteapi.domain.Note;
 import com.notebookhub.noteapi.dto.CreateNoteRequest;
 import com.notebookhub.noteapi.dto.UpdateNoteRequest;
-import com.notebookhub.noteapi.event.NoteCreatedEvent;
-import com.notebookhub.noteapi.event.NoteDeletedEvent;
-import com.notebookhub.noteapi.event.NoteUpdatedEvent;
+import com.notebookhub.noteapi.event.NoteEventFactory;
 import com.notebookhub.noteapi.exception.NoteNotFoundException;
 import com.notebookhub.noteapi.repository.NoteRepository;
 import org.springframework.context.ApplicationEventPublisher;
@@ -37,7 +35,7 @@ public class NoteService {
             note.replaceTags(req.tags());
         }
         Note saved = noteRepository.save(note);
-        eventPublisher.publishEvent(NoteCreatedEvent.from(saved));
+        eventPublisher.publishEvent(NoteEventFactory.created(saved));
         return saved;
     }
 
@@ -64,7 +62,7 @@ public class NoteService {
         Note note = get(ownerId, id);
         note.update(req.title(), req.content(), req.type(), req.sourceUrl());
         note.replaceTags(req.tags() != null ? req.tags() : Set.of());
-        eventPublisher.publishEvent(NoteUpdatedEvent.from(note));
+        eventPublisher.publishEvent(NoteEventFactory.updated(note));
         return note;
     }
 
@@ -72,6 +70,6 @@ public class NoteService {
     public void delete(UUID ownerId, UUID id) {
         Note note = get(ownerId, id);
         noteRepository.delete(note);
-        eventPublisher.publishEvent(NoteDeletedEvent.of(note.getId(), note.getOwnerId()));
+        eventPublisher.publishEvent(NoteEventFactory.deleted(note.getId(), note.getOwnerId()));
     }
 }
