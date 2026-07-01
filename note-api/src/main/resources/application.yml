@@ -17,6 +17,20 @@ spring:
   flyway:
     enabled: true
     locations: classpath:db/migration
+  kafka:
+    bootstrap-servers: localhost:9092
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.springframework.kafka.support.serializer.JsonSerializer
+      acks: all
+      properties:
+        enable.idempotence: true
+
+notebook:
+  kafka:
+    topics:
+      note-events: note.events
+      note-dlq: note.dlq
 
 server:
   port: 8081
