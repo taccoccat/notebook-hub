@@ -20,6 +20,12 @@ spring:
     schemas: enrich_worker
     default-schema: enrich_worker
     create-schemas: true
+  data:
+    redis:
+      host: localhost
+      port: 6379
+      timeout: 500ms
+      connect-timeout: 500ms
   kafka:
     bootstrap-servers: localhost:9092
     producer:

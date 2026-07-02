@@ -24,7 +24,7 @@ import java.time.Duration;
 @EnableCaching
 public class CacheConfig implements CachingConfigurer {
 
-    public static final String NOTE_CACHE = "note";
+    public static final String NOTE_CACHE = com.notebookhub.common.cache.CacheKeys.NOTE_CACHE;
 
     private static final Logger log = LoggerFactory.getLogger(CacheConfig.class);
 

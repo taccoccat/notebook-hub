@@ -47,7 +47,8 @@ class EnrichWorkerKafkaIntegrationTest {
 
     @Container
     @ServiceConnection
-    static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:16-alpine");
+    static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:16-alpine")
+            .withInitScript("notes-schema.sql");
 
     @Container
     static KafkaContainer kafka = new KafkaContainer(DockerImageName.parse("apache/kafka:3.8.0"));
@@ -66,6 +67,7 @@ class EnrichWorkerKafkaIntegrationTest {
     @BeforeEach
     void setUp() {
         jdbc.update("TRUNCATE enrich_worker.processed_events");
+        jdbc.update("TRUNCATE public.notes CASCADE");
         testProducer = buildProducer();
         dlqConsumer = buildConsumer("dlq-verifier-" + UUID.randomUUID(), DLQ);
     }
@@ -91,6 +93,44 @@ class EnrichWorkerKafkaIntegrationTest {
                     Integer.class, eventId);
             assertThat(count).isEqualTo(1);
         });
+    }
+
+    @Test
+    void created_event_enriches_note_with_tags_summary_and_status() throws Exception {
+        UUID eventId = UUID.randomUUID();
+        UUID noteId = UUID.randomUUID();
+        UUID ownerId = UUID.randomUUID();
+        jdbc.update("""
+                INSERT INTO public.notes
+                    (id, owner_id, title, content, type, enrichment_status, created_at, updated_at)
+                VALUES (?, ?, ?, ?, 'NOTE', 'PENDING', NOW(), NOW())
+                """, noteId, ownerId, "kafka study note",
+                "Kafka consumer groups rebalance when membership changes. "
+                        + "Kafka partitions preserve ordering per key. "
+                        + "Idempotent consumer prevents duplicate processing. "
+                        + "This fourth sentence must not appear in the summary.");
+        jdbc.update("INSERT INTO public.note_tags (note_id, tag) VALUES (?, 'user-tag')", noteId);
+
+        testProducer.send(new ProducerRecord<>(TOPIC, noteId.toString(),
+                new NoteCreatedEvent(eventId, noteId, ownerId, "kafka study note", Instant.now()))).get();
+
+        Awaitility.await().atMost(Duration.ofSeconds(20)).untilAsserted(() -> {
+            String status = jdbc.queryForObject(
+                    "SELECT enrichment_status FROM public.notes WHERE id = ?", String.class, noteId);
+            assertThat(status).isEqualTo("COMPLETED");
+        });
+
+        String summary = jdbc.queryForObject(
+                "SELECT summary FROM public.notes WHERE id = ?", String.class, noteId);
+        assertThat(summary)
+                .contains("Kafka consumer groups rebalance")
+                .doesNotContain("fourth sentence");
+
+        List<String> tags = jdbc.queryForList(
+                "SELECT tag FROM public.note_tags WHERE note_id = ?", String.class, noteId);
+        assertThat(tags).contains("kafka");
+        assertThat(tags).as("user tags must survive enrichment (union, not overwrite)")
+                .contains("user-tag");
     }
 
     @Test

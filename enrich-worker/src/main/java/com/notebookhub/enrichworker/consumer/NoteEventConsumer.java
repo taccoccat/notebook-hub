@@ -4,6 +4,9 @@ import com.notebookhub.common.event.NoteCreatedEvent;
 import com.notebookhub.common.event.NoteDeletedEvent;
 import com.notebookhub.common.event.NoteEvent;
 import com.notebookhub.common.event.NoteUpdatedEvent;
+import com.notebookhub.enrichworker.enrichment.NoteCacheEvictor;
+import com.notebookhub.enrichworker.enrichment.NoteEnricher;
+import com.notebookhub.enrichworker.enrichment.NoteEnrichmentRepository;
 import com.notebookhub.enrichworker.idempotency.IdempotencyGuard;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -22,9 +25,18 @@ public class NoteEventConsumer {
     private static final Logger log = LoggerFactory.getLogger(NoteEventConsumer.class);
 
     private final IdempotencyGuard guard;
+    private final NoteEnricher enricher;
+    private final NoteCacheEvictor cacheEvictor;
+    private final NoteEnrichmentRepository enrichmentRepository;
 
-    public NoteEventConsumer(IdempotencyGuard guard) {
+    public NoteEventConsumer(IdempotencyGuard guard,
+                             NoteEnricher enricher,
+                             NoteCacheEvictor cacheEvictor,
+                             NoteEnrichmentRepository enrichmentRepository) {
         this.guard = guard;
+        this.enricher = enricher;
+        this.cacheEvictor = cacheEvictor;
+        this.enrichmentRepository = enrichmentRepository;
     }
 
     @RetryableTopic(
@@ -58,10 +70,14 @@ public class NoteEventConsumer {
                 if (c.title() != null && c.title().contains("FAIL")) {
                     throw new IllegalStateException("simulated processing failure for title=" + c.title());
                 }
-                yield "created title=" + c.title();
+                yield enrichAndEvict(c.noteId());
             }
-            case NoteUpdatedEvent u -> "updated title=" + u.title();
-            case NoteDeletedEvent d -> "deleted";
+            case NoteUpdatedEvent u -> enrichAndEvict(u.noteId());
+            case NoteDeletedEvent d -> {
+                // 노트는 이미 삭제됨 — note-api도 자체 evict하지만 여기서도 방어적으로 evict
+                cacheEvictor.evict(d.ownerId(), d.noteId());
+                yield "deleted, cache evicted";
+            }
         };
 
         boolean marked = guard.markIfFirst(event.eventId(), type, event.noteId());
@@ -83,5 +99,21 @@ public class NoteEventConsumer {
     ) {
         log.error("DLT partition={} offset={} eventId={} noteId={} error={}",
                 partition, offset, event.eventId(), event.noteId(), errorMessage);
+        try {
+            // 재시도 소진 → 사용자가 상태를 볼 수 있게 FAILED 마킹 (삭제된 노트면 0건 갱신)
+            enrichmentRepository.markFailed(event.noteId());
+        } catch (RuntimeException e) {
+            log.error("failed to mark note as FAILED noteId={}", event.noteId(), e);
+        }
+    }
+
+    private String enrichAndEvict(java.util.UUID noteId) {
+        // enrich()가 커밋된 뒤에 evict — 커밋 전에 evict하면 동시 조회가 옛 값을 재캐싱한다
+        return enricher.enrich(noteId)
+                .map(ownerId -> {
+                    cacheEvictor.evict(ownerId, noteId);
+                    return "enriched, cache evicted";
+                })
+                .orElse("note gone, skipped");
     }
 }
