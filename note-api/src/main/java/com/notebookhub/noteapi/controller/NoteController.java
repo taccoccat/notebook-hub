@@ -53,7 +53,7 @@ public class NoteController {
             @RequestHeader("X-User-Id") UUID ownerId,
             @PathVariable UUID id
     ) {
-        return NoteResponse.from(noteService.get(ownerId, id));
+        return noteService.getResponse(ownerId, id);
     }
 
     @GetMapping
