@@ -1,5 +1,6 @@
 package com.notebookhub.enrichworker;
 
+import com.notebookhub.common.cache.CacheKeys;
 import com.notebookhub.common.event.NoteCreatedEvent;
 import com.notebookhub.common.event.NoteEvent;
 import org.apache.kafka.clients.consumer.Consumer;
@@ -17,12 +18,14 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.kafka.support.serializer.JsonDeserializer;
 import org.springframework.kafka.support.serializer.JsonSerializer;
 import org.springframework.kafka.test.utils.KafkaTestUtils;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -53,6 +56,11 @@ class EnrichWorkerKafkaIntegrationTest {
     @Container
     static KafkaContainer kafka = new KafkaContainer(DockerImageName.parse("apache/kafka:3.8.0"));
 
+    @Container
+    @ServiceConnection
+    static GenericContainer<?> redis = new GenericContainer<>("redis:7-alpine")
+            .withExposedPorts(6379);
+
     @DynamicPropertySource
     static void kafkaProps(DynamicPropertyRegistry registry) {
         registry.add("spring.kafka.bootstrap-servers", kafka::getBootstrapServers);
@@ -60,6 +68,9 @@ class EnrichWorkerKafkaIntegrationTest {
 
     @Autowired
     JdbcTemplate jdbc;
+
+    @Autowired
+    StringRedisTemplate redisTemplate;
 
     Producer<String, NoteEvent> testProducer;
     Consumer<String, NoteEvent> dlqConsumer;
@@ -111,6 +122,10 @@ class EnrichWorkerKafkaIntegrationTest {
                         + "This fourth sentence must not appear in the summary.");
         jdbc.update("INSERT INTO public.note_tags (note_id, tag) VALUES (?, 'user-tag')", noteId);
 
+        // note-api가 캐싱해둔 stale 엔트리를 흉내 — enrichment 후 evict돼야 함
+        String cacheKey = CacheKeys.noteEntry(ownerId, noteId);
+        redisTemplate.opsForValue().set(cacheKey, "stale-cached-note");
+
         testProducer.send(new ProducerRecord<>(TOPIC, noteId.toString(),
                 new NoteCreatedEvent(eventId, noteId, ownerId, "kafka study note", Instant.now()))).get();
 
@@ -131,6 +146,11 @@ class EnrichWorkerKafkaIntegrationTest {
         assertThat(tags).contains("kafka");
         assertThat(tags).as("user tags must survive enrichment (union, not overwrite)")
                 .contains("user-tag");
+
+        Awaitility.await().atMost(Duration.ofSeconds(5)).untilAsserted(() ->
+                assertThat(redisTemplate.hasKey(cacheKey))
+                        .as("note-api cache entry must be evicted after enrichment")
+                        .isFalse());
     }
 
     @Test
