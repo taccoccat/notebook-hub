@@ -33,6 +33,10 @@ spring:
         enable.idempotence: true
 
 notebook:
+  rate-limit:
+    enabled: true
+    capacity: 60
+    period: 1m
   kafka:
     topics:
       note-events: note.events
