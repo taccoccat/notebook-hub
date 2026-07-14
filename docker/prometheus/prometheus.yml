@@ -1,0 +1,21 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+scrape_configs:
+  # 두 앱은 compose 밖 호스트에서 bootRun으로 돈다.
+  # 컨테이너 안의 Prometheus가 호스트 앱에 닿으려면 host.docker.internal 사용
+  # (compose에서 extra_hosts로 host-gateway 매핑 필요 — Colima/Mac).
+  - job_name: 'note-api'
+    metrics_path: '/actuator/prometheus'
+    static_configs:
+      - targets: ['host.docker.internal:8081']
+        labels:
+          application: 'note-api'
+
+  - job_name: 'enrich-worker'
+    metrics_path: '/actuator/prometheus'
+    static_configs:
+      - targets: ['host.docker.internal:8082']
+        labels:
+          application: 'enrich-worker'

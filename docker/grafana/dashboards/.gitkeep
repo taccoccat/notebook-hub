@@ -1,0 +1,2 @@
+# 이 폴더는 Grafana file provider가 스캔하는 대시보드 디렉토리.
+# 실제 대시보드(notebook-hub.json)는 Task #22에서 추가된다.
