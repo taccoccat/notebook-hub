@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<configuration>
+    <!-- Boot 기본 로깅(콘솔 색상, 로그 포맷 등) 상속 -->
+    <include resource="org/springframework/boot/logging/logback/defaults.xml"/>
+
+    <!-- spring.application.name을 라벨로 쓰기 위해 프로퍼티로 노출 -->
+    <springProperty scope="context" name="appName" source="spring.application.name" defaultValue="enrich-worker"/>
+
+    <!-- 개발 편의를 위해 콘솔 출력 유지 -->
+    <appender name="CONSOLE" class="ch.qos.logback.core.ConsoleAppender">
+        <encoder>
+            <pattern>${CONSOLE_LOG_PATTERN}</pattern>
+            <charset>UTF-8</charset>
+        </encoder>
+    </appender>
+
+    <!--
+      LOKI appender는 test 프로파일에선 비활성 (logback-test.xml이 우선하지만 이중 방어).
+      loki4j 1.5.2 스키마: <format> 안에 <label>/<message>, 배치는 appender 직속.
+    -->
+    <springProfile name="!test">
+        <appender name="LOKI" class="com.github.loki4j.logback.Loki4jAppender">
+            <http>
+                <url>http://localhost:3100/loki/api/v1/push</url>
+            </http>
+            <format>
+                <!--
+                  라벨 = Loki 스트림 인덱스. 저카디널리티만! (Prometheus 태그와 동일 규율)
+                  traceId/noteId/eventId는 절대 라벨에 넣지 않음 → 스트림 폭발.
+                -->
+                <label>
+                    <pattern>app=${appName},host=${HOSTNAME},level=%level</pattern>
+                </label>
+                <!--
+                  고카디널리티 값(logger/thread/traceId)은 라벨이 아니라 로그 메시지 본문에.
+                  (1.5.2는 structuredMetadata 미지원 → 본문에 넣고 LogQL로 검색)
+                -->
+                <message>
+                    <pattern>%d{ISO8601} [%thread] %logger{36} traceId=%mdc{traceId:-none} - %msg%n</pattern>
+                </message>
+            </format>
+        </appender>
+
+        <root level="INFO">
+            <appender-ref ref="CONSOLE"/>
+            <appender-ref ref="LOKI"/>
+        </root>
+    </springProfile>
+
+    <!-- test 프로파일: 콘솔만 -->
+    <springProfile name="test">
+        <root level="INFO">
+            <appender-ref ref="CONSOLE"/>
+        </root>
+    </springProfile>
+</configuration>

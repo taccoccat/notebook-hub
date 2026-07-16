@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  logback-test.xml은 클래스패스에 있으면 logback-spring.xml보다 우선 로드된다.
+  테스트에선 Loki(3100)가 없을 수 있으므로 LOKI appender를 아예 배제하고 콘솔만 사용.
+  프로파일 활성화 여부에 의존하지 않아 확실하다.
+-->
+<configuration>
+    <include resource="org/springframework/boot/logging/logback/defaults.xml"/>
+
+    <appender name="CONSOLE" class="ch.qos.logback.core.ConsoleAppender">
+        <encoder>
+            <pattern>${CONSOLE_LOG_PATTERN}</pattern>
+            <charset>UTF-8</charset>
+        </encoder>
+    </appender>
+
+    <root level="INFO">
+        <appender-ref ref="CONSOLE"/>
+    </root>
+</configuration>

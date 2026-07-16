@@ -25,6 +25,9 @@ dependencies {
 
     implementation("org.springdoc:springdoc-openapi-starter-webmvc-ui:2.6.0")
 
+    // Loki 직접 push appender. Boot BOM 미관리라 버전 명시 필수 (logback 1.5.x 호환)
+    implementation("com.github.loki4j:loki-logback-appender:1.5.2")
+
     runtimeOnly("org.postgresql:postgresql")
 
     testImplementation("org.springframework.boot:spring-boot-starter-test")
