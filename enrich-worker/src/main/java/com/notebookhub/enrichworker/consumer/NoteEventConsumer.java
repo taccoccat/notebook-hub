@@ -8,6 +8,7 @@ import com.notebookhub.enrichworker.enrichment.NoteCacheEvictor;
 import com.notebookhub.enrichworker.enrichment.NoteEnricher;
 import com.notebookhub.enrichworker.enrichment.NoteEnrichmentRepository;
 import com.notebookhub.enrichworker.idempotency.IdempotencyGuard;
+import io.micrometer.core.instrument.MeterRegistry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.kafka.annotation.DltHandler;
@@ -28,15 +29,27 @@ public class NoteEventConsumer {
     private final NoteEnricher enricher;
     private final NoteCacheEvictor cacheEvictor;
     private final NoteEnrichmentRepository enrichmentRepository;
+    private final MeterRegistry meterRegistry;
 
     public NoteEventConsumer(IdempotencyGuard guard,
                              NoteEnricher enricher,
                              NoteCacheEvictor cacheEvictor,
-                             NoteEnrichmentRepository enrichmentRepository) {
+                             NoteEnrichmentRepository enrichmentRepository,
+                             MeterRegistry meterRegistry) {
         this.guard = guard;
         this.enricher = enricher;
         this.cacheEvictor = cacheEvictor;
         this.enrichmentRepository = enrichmentRepository;
+        this.meterRegistry = meterRegistry;
+    }
+
+    // 이벤트 타입명 — 메트릭 태그로 안전(sealed 3종 고정, 카디널리티 안전)
+    private static String typeOf(NoteEvent event) {
+        return switch (event) {
+            case NoteCreatedEvent c -> "NoteCreated";
+            case NoteUpdatedEvent u -> "NoteUpdated";
+            case NoteDeletedEvent d -> "NoteDeleted";
+        };
     }
 
     @RetryableTopic(
@@ -54,11 +67,7 @@ public class NoteEventConsumer {
             @Header(KafkaHeaders.RECEIVED_PARTITION) int partition,
             @Header(KafkaHeaders.OFFSET) long offset
     ) {
-        String type = switch (event) {
-            case NoteCreatedEvent c -> "NoteCreated";
-            case NoteUpdatedEvent u -> "NoteUpdated";
-            case NoteDeletedEvent d -> "NoteDeleted";
-        };
+        String type = typeOf(event);
 
         if (guard.alreadyProcessed(event.eventId())) {
             log.info("duplicate skipped eventId={} noteId={}", event.eventId(), event.noteId());
@@ -97,6 +106,9 @@ public class NoteEventConsumer {
             @Header(KafkaHeaders.OFFSET) long offset,
             @Header(KafkaHeaders.EXCEPTION_MESSAGE) String errorMessage
     ) {
+        // 재시도 소진 → DLT 진입. 파이프라인 사망 신호라 알람 1순위 메트릭.
+        // type 태그는 sealed 3종 고정이라 카디널리티 안전.
+        meterRegistry.counter("enrich.dlt", "type", typeOf(event)).increment();
         log.error("DLT partition={} offset={} eventId={} noteId={} error={}",
                 partition, offset, event.eventId(), event.noteId(), errorMessage);
         try {

@@ -6,6 +6,8 @@ import io.github.bucket4j.BucketConfiguration;
 import io.github.bucket4j.ConsumptionProbe;
 import io.github.bucket4j.distributed.BucketProxy;
 import io.github.bucket4j.redis.lettuce.cas.LettuceBasedProxyManager;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -31,9 +33,15 @@ public class RateLimitFilter extends OncePerRequestFilter {
     private final ObjectMapper objectMapper;
     private final BucketConfiguration bucketConfiguration;
 
+    // Counter는 생성자에서 한 번만 만들어 필드로 재사용 (요청마다 builder 호출 금지).
+    // 카디널리티 함정: clientKey(user/IP)는 태그로 넣지 않음 — 사용자마다 시계열이 생겨 폭발.
+    private final Counter rejectedCounter;
+    private final Counter failOpenCounter;
+
     public RateLimitFilter(LettuceBasedProxyManager<byte[]> proxyManager,
                            RateLimitProperties properties,
-                           ObjectMapper objectMapper) {
+                           ObjectMapper objectMapper,
+                           MeterRegistry meterRegistry) {
         this.proxyManager = proxyManager;
         this.properties = properties;
         this.objectMapper = objectMapper;
@@ -43,6 +51,12 @@ public class RateLimitFilter extends OncePerRequestFilter {
                         .refillGreedy(properties.capacity(), properties.period())
                         .build())
                 .build();
+        this.rejectedCounter = Counter.builder("ratelimit.rejected")
+                .description("rate limit으로 429를 반환한 요청 수")
+                .register(meterRegistry);
+        this.failOpenCounter = Counter.builder("ratelimit.fail_open")
+                .description("rate limit 저장소 장애로 fail-open 처리(무제한 허용)한 요청 수")
+                .register(meterRegistry);
     }
 
     @Override
@@ -62,7 +76,8 @@ public class RateLimitFilter extends OncePerRequestFilter {
             probe = bucket.tryConsumeAndReturnRemaining(1);
         } catch (RuntimeException e) {
             // fail-open: rate limit 저장소 장애가 API 장애로 번지면 안 됨.
-            // 단, fail-open 동안은 무제한 허용이므로 반드시 관측 가능해야 함 → warn 로그
+            // 단, fail-open 동안은 무제한 허용이므로 반드시 관측 가능해야 함 → warn 로그 + 메트릭
+            failOpenCounter.increment();
             log.warn("rate limit check failed, allowing request. key={}", clientKey, e);
             chain.doFilter(request, response);
             return;
@@ -74,6 +89,7 @@ public class RateLimitFilter extends OncePerRequestFilter {
             return;
         }
 
+        rejectedCounter.increment();
         long retryAfterSeconds = Math.max(1, probe.getNanosToWaitForRefill() / 1_000_000_000L);
         ProblemDetail problem = ProblemDetail.forStatusAndDetail(
                 HttpStatus.TOO_MANY_REQUESTS,
