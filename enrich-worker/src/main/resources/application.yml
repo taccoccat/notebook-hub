@@ -60,7 +60,10 @@ management:
   endpoints:
     web:
       exposure:
-        include: health,info,metrics
+        include: health,info,metrics,prometheus
+  metrics:
+    tags:
+      application: ${spring.application.name}   # 모든 메트릭에 공통 태그 부착
 
 logging:
   level:

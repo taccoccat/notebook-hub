@@ -8,7 +8,11 @@ dependencies {
     implementation(project(":common"))
 
     implementation("org.springframework.boot:spring-boot-starter")
+    // worker지만 actuator/prometheus를 HTTP로 노출하려면 웹 서버 필요 (Prometheus pull 모델).
+    // Pushgateway는 상주 워커엔 안티패턴이라 web starter가 정석.
+    implementation("org.springframework.boot:spring-boot-starter-web")
     implementation("org.springframework.boot:spring-boot-starter-actuator")
+    implementation("io.micrometer:micrometer-registry-prometheus")  // Boot BOM이 버전 관리
     implementation("org.springframework.boot:spring-boot-starter-data-jpa")
     implementation("org.springframework.kafka:spring-kafka")
     implementation("org.springframework.boot:spring-boot-starter-data-redis")

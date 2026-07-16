@@ -11,6 +11,7 @@ dependencies {
     implementation("org.springframework.boot:spring-boot-starter-data-jpa")
     implementation("org.springframework.boot:spring-boot-starter-validation")
     implementation("org.springframework.boot:spring-boot-starter-actuator")
+    implementation("io.micrometer:micrometer-registry-prometheus")  // Boot BOM이 버전 관리
     implementation("org.springframework.boot:spring-boot-starter-security")
 
     implementation("org.springframework.kafka:spring-kafka")
