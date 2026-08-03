@@ -30,3 +30,6 @@ docker/.env
 ### Logs ###
 *.log
 logs/
+
+### 내부 작업 노트 (로컬 전용) ###
+HANDOFF.md
