@@ -1,97 +1,106 @@
 # Notebook Hub
 
-> 노트/북마크/하이라이트 관리 + 이벤트 드리븐 백엔드 + AI Agent 운영 자동화
+> 노트·북마크를 저장하면 비동기로 태깅·요약하는 **이벤트 드리븐 백엔드**.
+> 메시지 중복·유실·부분 실패 상황에서도 데이터가 어긋나지 않는 구조를 목표로,
+> 신뢰성 패턴과 관측(Observability) 스택을 직접 구현하며 검증하는 개인 프로젝트입니다.
 >
-> **학습 목적**: Spring Boot 3 · Kafka · Redis · 관측 스택 · Claude Agent Harness/Loop
+> **Stack**: Java 21 · Spring Boot 3 · Spring Kafka · PostgreSQL · Redis · Docker · Testcontainers · Prometheus / Grafana / Loki
 
 ---
 
-## 아키텍처 (목표)
+## 아키텍처
 
 ```
-[Client] → note-api (Spring) → Kafka → enrich-worker (Spring) → Postgres
-                ↓
-              Redis (cache + rate limit)
-                ↓
-          Prometheus + Grafana + Loki
-                ↓
-          ops-agent (Python + Claude Agent SDK)
+[Client]
+   │  REST  (분산 Rate Limit: Bucket4j + Redis, 60req/min, 초과 시 429 + Retry-After)
+   ▼
+note-api (Spring Boot, :8081)
+   │  DB 저장 → 트랜잭션 커밋 후 이벤트 발행 (AFTER_COMMIT — 유령 이벤트 방지)
+   ▼
+Kafka  note.events (partitions=3)
+   │        └─ 처리 실패 시: 재시도 토픽(지수 백오프 500ms→1s) → DLQ (note.events.dlq)
+   ▼
+enrich-worker (Spring Boot, :8082)
+   │  멱등 처리(processed_events UPSERT) → 태그 추출·요약 → note-api 캐시 evict
+   ▼
+PostgreSQL
+
+관측: 두 앱 → Micrometer → Prometheus(:9090) ─ Grafana(:3000, 대시보드 as code)
+      두 앱 → loki4j → Loki(:3100) ─ Grafana 로그 드릴다운
 ```
 
-## 진행 상황
+## 진행 상황 (6주 로드맵)
 
-- [x] **Day 1**: 폴더 구조 + docker-compose + note-api 부트스트랩 + Note 엔티티
-- [ ] **W1 잔여**: Note CRUD REST API + Spring Security
-- [ ] W2: Kafka 발행/구독 + DLQ
-- [ ] W3: Redis 캐시 + enrich-worker
-- [ ] W4: 관측 스택
-- [ ] W5: ops-agent Harness
-- [ ] W6: ops-agent Loop + 시연
+| 주차 | 작업 | 상태 |
+|---|---|---|
+| W1 | Spring Boot 기초 + Note CRUD + Testcontainers | ✅ 완료 |
+| W2 | Kafka 발행/구독 + 멱등성 + DLQ | ✅ 완료 |
+| W3 | Redis 캐시 + Rate Limit + Enrichment 파이프라인 | ✅ 완료 |
+| W4 | 관측 스택 (Prometheus + Grafana + Loki, 커스텀 계측) | ✅ 완료 |
+| W5 | ops-agent Harness (Python + Claude Agent SDK — Tool Registry, Permission Layer) | ⬜ 진행 예정 |
+| W6 | ops-agent Loop (Observe-Think-Act-Evaluate) + 시연 | ⬜ |
 
-## 빠른 실행 (Day 1)
+## 핵심 설계 포인트
 
-### 1) 인프라 기동
+**1. dual-write 불일치 차단 — 트랜잭션 커밋 후 발행**
+DB 저장과 Kafka 발행이 따로 실패하면 두 저장소가 어긋난다.
+`@TransactionalEventListener(AFTER_COMMIT)`으로 커밋이 확정된 뒤에만 발행해
+"DB엔 없는데 이벤트만 나가는" 유령 이벤트를 차단했다.
+(커밋 후 발행 자체가 실패하면 유실 가능 — 완전한 해법은 Transactional Outbox라는 한계 인지.)
 
-```bash
-cd docker
-docker compose up -d postgres redis kafka kafka-ui
-docker compose ps  # 모두 healthy 인지 확인
-```
+**2. 멱등 컨슈머 — 같은 메시지가 두 번 와도 결과는 한 번**
+`processed_events` 테이블에 `INSERT ... ON CONFLICT DO NOTHING`(JDBC UPSERT)으로 처리 여부를 원자적으로 마킹.
+JPA `save()`(UPSERT 함정) → `persist()`(rollback-only 무한 retry) 시행착오를 거쳐 JDBC 방식으로 확정했다.
+멱등 마킹은 **처리 성공 후**에 해야 재시도가 의미 있다는 순서 문제도 함께 잡았다.
 
-확인:
-- Postgres: `psql -h localhost -U notebook -d notebook` (pw: notebook)
-- Kafka UI: http://localhost:8080
+**3. 재시도와 DLQ — 실패를 삼키지 않는다**
+`@RetryableTopic` 지수 백오프(500ms→1s) 후에도 실패하면 DLQ로 보내고,
+`@DltHandler`에서 해당 노트를 FAILED로 마킹해 실패가 조용히 사라지지 않게 했다.
 
-### 2) note-api 실행
+**4. 캐시는 성능 장치이자 보안 경계**
+Redis Cache-Aside(DTO 캐싱)에서 캐시 키에 `ownerId`를 포함 — 캐시 히트가 소유권 검증을
+우회하는 문제를 차단. `transactionAware()`로 커밋 전 evict 레이스를 막고,
+`CacheErrorHandler`로 Redis 장애 시 캐시 미스로 강등(서비스는 계속 동작).
 
-```bash
-cd note-api
-./gradlew bootRun
-```
+**5. 관측 — 대시보드까지 코드로**
+커스텀 메트릭(`ratelimit.rejected`, `enrich.dlt{type}`, `cache.error{op}`, `kafka.publish{result}`)을 계측하되
+사용자/IP 같은 고카디널리티 값은 라벨에서 배제. Grafana 데이터소스·대시보드(13패널)를
+프로비저닝 파일로 관리해 `docker compose up`만으로 동일한 관측 환경이 재현된다.
 
-> ⚠️ Gradle wrapper(`gradlew`)는 아직 없습니다. 최초 실행은 로컬 Gradle 또는
-> `gradle wrapper --gradle-version 8.10` 으로 wrapper를 먼저 생성하세요.
+**6. 통합 테스트는 실제 컨테이너로**
+Testcontainers로 PostgreSQL·Kafka·Redis를 실컨테이너로 띄워 검증 —
+캐시 히트 증명(DB 행 삭제 후에도 200), 소유자 격리, 429 응답, DLQ 라우팅 등.
 
-확인:
-- 헬스 체크: http://localhost:8081/actuator/health
-- Swagger UI: http://localhost:8081/swagger-ui.html
+**7. 오류 응답 표준화**
+RFC 9457 `ProblemDetail` 기반 글로벌 예외 처리(404/400/429/500)로 오류 포맷을 통일.
 
-### 3) 종료
-
-```bash
-cd docker
-docker compose down       # 컨테이너 종료
-docker compose down -v    # 볼륨까지 삭제 (DB 초기화)
-```
-
-## 디렉토리 구조
+## 모듈 구조
 
 ```
 notebook-hub/
-├── docker/
-│   └── docker-compose.yml      # postgres + redis + kafka + kafka-ui
-├── note-api/                   # Spring Boot 3 (Java 21) — 사용자 대면 API
-│   ├── build.gradle.kts
-│   ├── settings.gradle.kts
-│   └── src/main/
-│       ├── java/com/notebookhub/noteapi/
-│       │   ├── NoteApiApplication.java
-│       │   ├── config/         # @EnableJpaAuditing 등
-│       │   ├── domain/         # Note, NoteType, EnrichmentStatus
-│       │   ├── repository/     # NoteRepository
-│       │   └── api/            # (W1 잔여) Controller
-│       └── resources/
-│           ├── application.yml
-│           └── db/migration/   # Flyway
-│               └── V1__init_notes.sql
-├── enrich-worker/              # (W3에서 시작) Spring Boot Kafka Consumer
-├── ops-agent/                  # (W5에서 시작) Python + Claude Agent SDK
-└── common/                     # (필요 시) 공유 이벤트 스키마
+├── docker/           # postgres · redis · kafka(KRaft) · kafka-ui · prometheus · grafana · loki
+├── common/           # 모듈 간 공유 — 이벤트 스키마, 캐시 키
+├── note-api/         # 사용자 대면 REST API (:8081)
+├── enrich-worker/    # Kafka 컨슈머 — 태그 추출·요약 (:8082)
+└── ops-agent/        # (W5 예정) Python + Claude Agent SDK 운영 에이전트
 ```
 
-## 다음 작업 (W1 잔여)
+## 실행 방법
 
-1. `NoteController` + DTO (Create/Get/List/Update/Delete)
-2. 글로벌 예외 핸들러
-3. Testcontainers 통합 테스트 (Postgres)
-4. Spring Security 최소 설정 (W2에서 JWT로 확장)
+```bash
+# 1) 인프라 (컨테이너 7개)
+cd docker && docker compose up -d && docker compose ps
+
+# 2) 앱 (각각 별도 터미널)
+./gradlew :note-api:bootRun
+./gradlew :enrich-worker:bootRun
+```
+
+- Swagger UI: http://localhost:8081/swagger-ui.html
+- Grafana: http://localhost:3000 — "Notebook Hub — 관측 대시보드" 자동 로드
+- Prometheus: http://localhost:9090 · Kafka UI: http://localhost:8080
+
+```bash
+# 테스트 (Docker 필요 — Testcontainers)
+./gradlew test
+```
