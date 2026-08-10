@@ -112,8 +112,8 @@ sequenceDiagram
 | W2 | Kafka 발행/구독 + 멱등성 + DLQ | ✅ 완료 |
 | W3 | Redis 캐시 + Rate Limit + Enrichment 파이프라인 | ✅ 완료 |
 | W4 | 관측 스택 (Prometheus + Grafana + Loki, 커스텀 계측) | ✅ 완료 |
-| W5 | ops-agent Harness (Python + Claude Agent SDK — Tool Registry, Permission Layer) | ⬜ 진행 예정 |
-| W6 | ops-agent Loop (Observe-Think-Act-Evaluate) + 시연 | ⬜ |
+| W5 | ops-agent Harness (Python — Tool Registry, Permission Layer, Context, Audit) | ✅ 완료 (단위 테스트 35건 PASS) |
+| W6 | ops-agent Loop (Observe-Think-Act-Evaluate) + 시연 | ⬜ 진행 예정 |
 
 ## 핵심 설계 포인트
 
@@ -149,6 +149,12 @@ Testcontainers로 PostgreSQL·Kafka·Redis를 실컨테이너로 띄워 검증 �
 **7. 오류 응답 표준화**
 RFC 9457 `ProblemDetail` 기반 글로벌 예외 처리(404/400/429/500)로 오류 포맷을 통일.
 
+**8. AI Agent Harness — LLM의 도구 호출은 신뢰할 수 없는 입력**
+ops-agent는 SDK의 자동 루프 대신 Harness를 직접 구현 — Tool Registry(명세·구현 분리),
+Permission Layer(read-only는 auto, 상태 변경은 사람 승인), Tool Executor(timeout·retry,
+실행 오류를 예외가 아닌 `tool_result`로 반환해 Agent의 자가 교정 유도), Audit Log(모든
+결정을 JSONL 기록). `explain_query`는 SELECT-only 검증 + 무조건 rollback 이중 방어.
+
 ## 모듈 구조
 
 ```
@@ -157,7 +163,7 @@ notebook-hub/
 ├── common/           # 모듈 간 공유 — 이벤트 스키마, 캐시 키
 ├── note-api/         # 사용자 대면 REST API (:8081)
 ├── enrich-worker/    # Kafka 컨슈머 — 태그 추출·요약 (:8082)
-└── ops-agent/        # (W5 예정) Python + Claude Agent SDK 운영 에이전트
+└── ops-agent/        # Python 운영 에이전트 — LLM Harness 직접 구현 (W6: Agent Loop 예정)
 ```
 
 ## 실행 방법
@@ -178,4 +184,9 @@ cd docker && docker compose up -d && docker compose ps
 ```bash
 # 테스트 (Docker 필요 — Testcontainers)
 ./gradlew test
+
+# ops-agent (Python — uv 필요)
+cd ops-agent
+uv run pytest                    # 하네스 단위 테스트
+uv run python -m ops_agent.smoke # 실제 인프라 대상 도구 스모크 체크
 ```
