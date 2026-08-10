@@ -29,6 +29,81 @@ PostgreSQL
       두 앱 → loki4j → Loki(:3100) ─ Grafana 로그 드릴다운
 ```
 
+## 전체 프로세스
+
+### 1) 노트 저장 → 비동기 enrichment (쓰기 흐름)
+
+사용자는 **5번에서 응답을 받고 끝**이다. 태그 추출·요약은 Kafka 뒤의 enrich-worker가
+백그라운드에서 처리한다 — API 응답 속도와 후처리 부하를 분리하는 것이 이 구조의 목적.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor C as 클라이언트
+    participant API as note-api (:8081)
+    participant R as Redis
+    participant PG as PostgreSQL
+    participant K as Kafka (note.events)
+    participant W as enrich-worker (:8082)
+
+    C->>API: POST /api/notes
+    API->>R: Rate Limit 토큰 차감 (60req/분, 초과 시 429)
+    API->>PG: INSERT notes (트랜잭션)
+    Note over API,PG: 트랜잭션 커밋 확정 — 이 전에는 절대 발행하지 않음
+    API-->>C: 201 Created (사용자 입장에서는 여기서 끝)
+    API--)K: NoteCreated 이벤트 발행 (AFTER_COMMIT, 비동기)
+    K--)W: 이벤트 전달 (컨슈머 그룹이 구독)
+    W->>PG: 처리 이력 조회 (processed_events)
+    alt 이미 처리한 이벤트 (중복 전달)
+        W->>W: 스킵 — 멱등성 보장
+    else 처음 보는 이벤트
+        W->>PG: 노트 read-back → 태그 추출·요약 UPDATE
+        W->>R: note-api 캐시 evict (구버전 캐시 제거)
+        W->>PG: 처리 완료 마킹 (INSERT ... ON CONFLICT DO NOTHING)
+    end
+```
+
+- **6번이 커밋 뒤에 오는 이유**: 커밋 전에 발행하면 롤백 시 "DB엔 없는데 이벤트만 나간" 유령 이벤트가 생긴다.
+- **8번 중복 체크가 필요한 이유**: Kafka는 at-least-once 전달이라 같은 메시지가 두 번 올 수 있다.
+- **13번 마킹이 마지막인 이유**: 처리 전에 마킹하면, 처리 실패 후 재시도가 "이미 처리됨"으로 스킵되어 유실된다.
+
+### 2) 처리 실패 시 — 재시도와 DLQ
+
+일시 장애는 재시도로 흡수하고, 끝내 실패한 메시지는 DLQ(Dead Letter Queue)로 격리해
+노트를 FAILED로 마킹한다 — 실패가 조용히 사라지지 않는다.
+
+```mermaid
+flowchart LR
+    A["note.events"] -->|처리 실패| B["note.events-retry-0<br/>500ms 뒤 재시도"]
+    B -->|또 실패| C["note.events-retry-1<br/>1s 뒤 재시도"]
+    C -->|또 실패| D["note.events.dlq<br/>(DLQ)"]
+    D --> E["@DltHandler<br/>노트 FAILED 마킹<br/>+ enrich.dlt 메트릭"]
+    A -->|성공| OK["정상 처리"]
+    B -->|성공| OK
+    C -->|성공| OK
+```
+
+### 3) 노트 조회 — Cache-Aside (읽기 흐름)
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor C as 클라이언트
+    participant API as note-api
+    participant R as Redis
+    participant PG as PostgreSQL
+
+    C->>API: GET /api/notes/{id}
+    API->>R: 캐시 조회 — 키에 ownerId 포함 (남의 캐시 히트로 소유권 검증 우회 차단)
+    alt 캐시 히트
+        R-->>API: 캐싱된 DTO (DB 안 감)
+    else 캐시 미스 (Redis 장애 시에도 미스로 강등)
+        API->>PG: SELECT + 소유권 검증
+        API->>R: DTO 캐싱 (TTL)
+    end
+    API-->>C: 200 OK
+```
+
 ## 진행 상황 (6주 로드맵)
 
 | 주차 | 작업 | 상태 |
